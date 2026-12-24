@@ -1,0 +1,242 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0}[hidden]{display:none!important}</style>
+<title>Inkjet droplet lab</title>
+<meta name="claude:search" content="Interactive simulation of how an inkjet photo printer turns image pixels into colour-coded ink droplets. Sliders change image ppi, printer dpi grid and droplet size, and each ink can be toggled. Shows halftoning by error diffusion, the magnified dots, how they look from a distance, and the tradeoff between settings.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* layout: controls rail beside a magnified print, then comparison table */
+:root{--bg:#eef0f2;--panel:#fff;--fg:#171a1f;--mute:#5b6370;--line:#d3d8df;--accent:#0b72a8;
+--disp:'Space Grotesk',system-ui,sans-serif;--body:'Inter',system-ui,sans-serif;--mono:'JetBrains Mono',ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121418;--panel:#1b1e24;--fg:#e8eaee;--mute:#9aa3b0;--line:#30353e;--accent:#4cc0ee;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121418;--panel:#1b1e24;--fg:#e8eaee;--mute:#9aa3b0;--line:#30353e;--accent:#4cc0ee;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:14px/1.5 var(--body)}
+*{box-sizing:border-box}
+main{max-width:1080px;margin:auto;padding-block:20px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font:700 30px/1.1 var(--disp);margin:0 0 4px}
+h2{font:500 16px var(--disp);margin:0 0 8px}
+p{margin:0;color:var(--mute);max-width:65ch}
+.grid{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;margin-top:16px}
+@media (max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px;min-width:0}
+.col{display:flex;flex-direction:column;gap:14px;min-width:0}
+label{display:flex;justify-content:space-between;gap:8px;font-weight:600}
+output{font:600 13px var(--mono);color:var(--accent)}
+input[type=range],select{width:100%;accent-color:var(--accent)}
+select{padding:6px;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:4px}
+.inks{display:flex;flex-wrap:wrap;gap:6px}
+.inks button{display:flex;align-items:center;gap:6px;font:600 12px var(--body);padding:5px 9px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--fg);cursor:pointer}
+.inks i{width:12px;height:12px;border-radius:50%;background:var(--c);border:1px solid var(--line)}
+.inks button[aria-pressed=false]{opacity:.4;text-decoration:line-through}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.check{display:flex;gap:8px;align-items:center;justify-content:flex-start;font-weight:400}
+canvas{display:block;width:100%;height:auto;background:#fff;border-radius:3px}
+.small{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.small canvas{image-rendering:pixelated}
+figure{margin:0}figcaption{font-size:12px;color:var(--mute);margin-top:4px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.stats b{display:block;font:600 18px var(--mono);font-variant-numeric:tabular-nums}
+.stats span{font-size:12px;color:var(--mute)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font:13px var(--mono);font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font:600 12px var(--body);color:var(--mute)}
+tr.on td{color:var(--accent);font-weight:600}
+.bar{display:inline-block;height:8px;background:var(--accent);margin-right:6px}
+.views{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:14px}
+#pic,#main{cursor:grab;touch-action:none}#pic:active,#main:active{cursor:grabbing}
+.spots{display:flex;flex-wrap:wrap;gap:6px}
+.spots button{font:600 12px var(--body);padding:5px 9px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--fg);cursor:pointer}
+input[type=file]{width:100%;font-size:12px}
+.mix div{display:grid;grid-template-columns:90px minmax(0,1fr) 64px;gap:8px;align-items:center;font:12px var(--mono)}
+.mix i{height:10px;display:block;border:1px solid var(--line)}
+</style>
+<main>
+<h1>Inkjet droplet lab</h1>
+<p>Zoom from a 4 × 4 inch print down to single droplets. Drag the box on the picture, drag the zoomed view, or choose a spot.</p>
+<div class="grid">
+<div class="col card">
+  <div><label for="zoom">Zoom <output id="zoomO"></output></label><input type="range" id="zoom" min="0" max="5" value="5"></div>
+  <div><h2>Jump to a spot</h2><div class="spots" id="spots"></div></div>
+  <div><label for="ppi">Image resolution <output id="ppiO"></output></label><input type="range" id="ppi" min="0" max="5" value="4"></div>
+  <div><label for="dpi">Printer grid <output id="dpiO"></output></label><input type="range" id="dpi" min="0" max="3" value="3"></div>
+  <div><label for="drop">Medium dot width <output id="dropO"></output></label><input type="range" id="drop" min="14" max="60" value="26"></div>
+  <label class="check"><input type="checkbox" id="vary" checked> Variable dot size (3 sizes)</label>
+  <label class="check"><input type="checkbox" id="lines"> Show image pixel borders</label>
+  <div><h2>Inks</h2><div class="inks" id="inks"></div></div>
+  <div><label for="file">Try your own photo</label><input type="file" id="file" accept="image/*"><p style="font-size:12px">It stays in your browser. It is cropped to a square.</p></div>
+</div>
+<div class="col">
+  <div class="views">
+    <div class="card"><h2>The print</h2><canvas id="pic" width="560" height="560" aria-label="Full picture with a box marking the zoomed area"></canvas></div>
+    <div class="card"><h2 id="viewT">Zoomed view</h2><canvas id="main" width="560" height="560" aria-label="Zoomed view"></canvas></div>
+  </div>
+  <div class="card" id="detail">
+    <h2>Ink mix in the box</h2><div class="mix" id="mix"></div>
+    <div class="small" style="margin-top:14px">
+      <figure><canvas id="srcC" width="560" height="560"></canvas><figcaption>Image pixels in the box</figcaption></figure>
+      <figure><canvas id="seen" width="16" height="16"></canvas><figcaption>Droplets averaged, roughly what your eye blends</figcaption></figure>
+    </div>
+  </div>
+  <p id="hint" class="card" hidden>At this zoom the droplets are too small to see, so you see the picture as your eye would. Move the zoom slider to 1/12 inch or closer.</p>
+</div>
+</div>
+<div class="card" id="table" style="margin-top:16px"><h2>The tradeoff in this spot</h2>
+<div class="scroll"><table><thead><tr><th>Printer grid</th><th>Colour error</th><th>Droplets</th><th>Positions (relative to 720×720)</th></tr></thead><tbody id="cmp"></tbody></table></div>
+<p style="margin-top:10px">A difference of a point or so between rows comes from this simple halftoning. This is a teaching model, not Epson's driver: real dot sizes, ink curves, passes and halftoning are proprietary. Pigment black is left out because it is mainly for plain paper.</p></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const PPI=[90,150,240,300,360,720], DPI=[[720,720],[1440,720],[2880,1440],[5760,1440]];
+const ZOOM=[[4,'whole print'],[1,'1 inch'],[1/4,'1/4 inch'],[1/12,'1/12 inch'],[1/30,'1/30 inch'],[1/90,'1/90 inch']];
+const PW=4, N=1440; // 4 inch print, 360 ppi master image
+const INKS=[
+ {n:'Cyan',t:[0.02,0.66,0.91],css:'#00a8e8',on:true},
+ {n:'Magenta',t:[0.90,0.04,0.52],css:'#e50a85',on:true},
+ {n:'Yellow',t:[1.00,0.91,0.03],css:'#ffe808',on:true},
+ {n:'Photo black',t:[0.07,0.07,0.08],css:'#121214',on:true},
+ {n:'Gray',t:[0.55,0.55,0.57],css:'#8c8c91',on:true}];
+INKS.forEach(k=>{const b=document.createElement('button');b.type='button';b.style.setProperty('--c',k.css);
+ b.innerHTML='<i></i>'+k.n;b.setAttribute('aria-pressed','true');
+ b.onclick=()=>{k.on=!k.on;b.setAttribute('aria-pressed',k.on);draw()};$('inks').appendChild(b)});
+
+
+// original test picture: dusk sky, sun, cloud, hills, balloon, rock
+const art=document.createElement('canvas');art.width=art.height=N;const a=art.getContext('2d',{willReadFrequently:true});
+function scene(){
+ const g=a.createLinearGradient(0,0,0,950);
+ [[0,'#1d3f8f'],[.4,'#7a4ea8'],[.7,'#e2668a'],[1,'#ffb347']].forEach(s=>g.addColorStop(...s));
+ a.fillStyle=g;a.fillRect(0,0,N,N);
+ const dot=(x,y,r,c)=>{a.fillStyle=c;a.beginPath();a.arc(x,y,r,0,7);a.fill()};
+ dot(1050,760,170,'#ffdc3c');
+ [[300,330,90],[400,290,120],[520,340,85],[410,370,100]].forEach(c=>dot(...c,'#ffffff'));
+ const hill=(y,p,c)=>{a.fillStyle=c;a.beginPath();a.moveTo(0,N);for(let x=0;x<=N;x+=12)a.lineTo(x,y+Math.sin(x/p)*70);a.lineTo(N,N);a.fill()};
+ hill(960,230,'#4f9a5a');hill(1120,150,'#1f5c42');
+ const b=a.createRadialGradient(780,300,20,830,360,210);b.addColorStop(0,'#ff9a8a');b.addColorStop(.35,'#d8202c');b.addColorStop(1,'#560b1c');
+ dot(830,360,190,b);a.strokeStyle='#14141a';a.lineWidth=5;a.beginPath();a.moveTo(830,550);a.quadraticCurveTo(780,700,850,880);a.stroke();
+ const r=a.createLinearGradient(180,1180,480,1360);r.addColorStop(0,'#d4d4d4');r.addColorStop(1,'#333333');
+ a.fillStyle=r;a.beginPath();a.ellipse(330,1270,200,110,-.2,0,7);a.fill();
+}
+let data;const grab=()=>data=a.getImageData(0,0,N,N).data;
+function image(X,Y){ // inches on the print
+ const i=Math.min(N-1,Math.max(0,Math.floor(X/PW*N))),j=Math.min(N-1,Math.max(0,Math.floor(Y/PW*N))),o=(j*N+i)*4;
+ return[data[o]/255,data[o+1]/255,data[o+2]/255];
+}
+let cx=641/360,cy=360/360;
+const SPOTS=[['Balloon edge',641,360],['Sunset orange',600,900],['Dusk purple',1200,370],['Sun meets sky',885,745],['Green hill',760,1090],['Grey rock',330,1270],['Cloud edge',300,242],['String',830,551]];
+SPOTS.forEach(([n,x,y])=>{const b=document.createElement('button');b.type='button';b.textContent=n;
+ b.onclick=()=>{cx=x/360;cy=y/360;if(+$('zoom').value<3)$('zoom').value=5;draw()};$('spots').appendChild(b)});
+const view=()=>{const w=ZOOM[$('zoom').value][0];return{w,x0:Math.min(PW-w,Math.max(0,cx-w/2)),y0:Math.min(PW-w,Math.max(0,cy-w/2))}};
+const snap=(v,ppi)=>(Math.floor(v*ppi)+.5)/ppi;
+function inkAmounts(p){
+ let c=1-p[0],m=1-p[1],y=1-p[2];const g=Math.min(c,m,y);
+ const k=g*g*g, gy=Math.min(1,(g-k)/0.45), d=Math.max(1e-6,1-g);
+ return[(c-g)/d*(1-k),(m-g)/d*(1-k),(y-g)/d*(1-k),k,gy];
+}
+let seed=1;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+
+function simulate(dpi,res){
+ seed=7;
+ const {w,x0,y0}=view(), ppi=PPI[$('ppi').value], raster=ppi>360?720:360, W=w*25400;
+ const cache=new Map(), amt=(X,Y)=>{const u=Math.floor(X*raster),v=Math.floor(Y*raster),key=u*100000+v;let r=cache.get(key);
+  if(!r){r=inkAmounts(image(snap((u+.5)/raster,ppi),snap((v+.5)/raster,ppi)));cache.set(key,r)}return r};
+ const cw=25400/dpi[0], ch=25400/dpi[1], nx=Math.round(W/cw), ny=Math.round(W/ch);
+ const base=+$('drop').value, sizes=$('vary').checked?[base*.65,base,base*1.35]:[base];
+ const levels=[0,...sizes.map(d=>Math.PI*d*d/4)], drops=[];
+ const px0=Math.ceil(base/cw), py0=Math.ceil(base/ch), tx=nx+2*px0, ty=ny+2*py0; // margin so edges are not bare
+ for(let ink=0;ink<5;ink++){
+  let err=new Float64Array(tx+2), next=new Float64Array(tx+2);
+  for(let q=0;q<tx+2;q++)err[q]=(rnd()-.5)*levels[1];
+  for(let j=0;j<ty;j++){
+   const dir=j%2?-1:1, y=(j-py0+.5)*ch;
+   for(let s=0;s<tx;s++){
+    const i=dir>0?s:tx-1-s, x=(i-px0+.5)*cw;
+    const v=amt(x0+x/25400,y0+y/25400)[ink];
+    const want=-Math.log(1-Math.min(v,.985))*cw*ch+err[i+1];
+    let b=0;for(let l=1;l<levels.length;l++)if(Math.abs(want-levels[l])<Math.abs(want-levels[b]))b=l;
+    const e=want-levels[b];
+    if(b)drops.push({ink,x:x+(rnd()-.5)*cw*.5,y:y+(rnd()-.5)*ch*.3,r:sizes[b-1]/2});
+    err[i+1+dir]+=e*7/16;next[i+1-dir]+=e*3/16;next[i+1]+=e*5/16;next[i+1+dir]+=e/16;
+   }
+   err=next;next=new Float64Array(tx+2);
+  }
+ }
+ const buf=new Float32Array(res*res*3).fill(1), sc=res/W, per=[0,0,0,0,0];
+ for(const d of drops){const k=INKS[d.ink];
+  if(d.x>=0&&d.x<W&&d.y>=0&&d.y<W)per[d.ink]++;
+  if(!k.on)continue;
+  const x=d.x*sc,y=d.y*sc,r=d.r*sc;
+  for(let py=Math.max(0,Math.floor(y-r));py<Math.min(res,y+r+1);py++)
+   for(let px=Math.max(0,Math.floor(x-r));px<Math.min(res,x+r+1);px++){
+    const cov=Math.min(1,r-Math.hypot(px+.5-x,py+.5-y)+.5);if(cov<=0)continue;
+    const o=(py*res+px)*3;for(let c=0;c<3;c++)buf[o+c]*=1-cov*.92*(1-k.t[c]);
+   }
+ }
+ // blend into blocks no smaller than about 70 micrometres, in linear light
+ const B=Math.max(2,Math.min(16,Math.round(W/70))),sum=new Float64Array(B*B*3),ref=new Float64Array(B*B*3),cnt=new Float64Array(B*B);
+ for(let y=0;y<res;y++)for(let x=0;x<res;x++){const b=Math.floor(y/res*B)*B+Math.floor(x/res*B),o=(y*res+x)*3;cnt[b]++;
+  const p=image(snap(x0+(x+.5)/res*w,ppi),snap(y0+(y+.5)/res*w,ppi));
+  for(let c=0;c<3;c++){sum[b*3+c]+=Math.pow(buf[o+c],2.2);ref[b*3+c]+=Math.pow(p[c],2.2)}}
+ const seen=[];let error=0;
+ for(let b=0;b<B*B;b++){const col=[0,1,2].map(c=>Math.pow(sum[b*3+c]/cnt[b],1/2.2));seen.push(col);
+  error+=col.reduce((t,v,c)=>t+Math.abs(v-Math.pow(ref[b*3+c]/cnt[b],1/2.2)),0)/3}
+ return{buf,seen,B,per,error:error/(B*B)*100,count:per.reduce((s,n,i)=>s+(INKS[i].on?n:0),0)};
+}
+// the image pixels that fall inside the view
+function pixelView(cv){
+ const {w,x0,y0}=view(), ppi=PPI[$('ppi').value], g=cv.getContext('2d');cv.width=cv.height=560;g.imageSmoothingEnabled=false;
+ if(w*ppi>200){g.imageSmoothingEnabled=true;g.drawImage(art,x0/PW*N,y0/PW*N,w/PW*N,w/PW*N,0,0,560,560);return g}
+ const s=560/(w*ppi);
+ for(let j=Math.floor(y0*ppi);j<(y0+w)*ppi;j++)for(let i=Math.floor(x0*ppi);i<(x0+w)*ppi;i++){
+  g.fillStyle=`rgb(${image((i+.5)/ppi,(j+.5)/ppi).map(v=>Math.round(v*255))})`;
+  g.fillRect((i/ppi-x0)/w*560,(j/ppi-y0)/w*560,s+1,s+1)}
+ return g;
+}
+function put(cv,res,get){cv.width=cv.height=res;const g=cv.getContext('2d'),im=g.createImageData(res,res);
+ for(let i=0;i<res*res;i++){for(let c=0;c<3;c++)im.data[i*4+c]=get(i,c)*255;im.data[i*4+3]=255}g.putImageData(im,0,0);return g}
+function draw(){
+ const z=+$('zoom').value, di=+$('dpi').value, ppi=PPI[$('ppi').value], {w,x0,y0}=view(), dots=z>=3;
+ $('zoomO').textContent=ZOOM[z][1];$('ppiO').textContent=ppi+' ppi';$('dpiO').textContent=DPI[di].join(' × ');$('dropO').textContent=$('drop').value+' µm';
+ const p=$('pic').getContext('2d');p.drawImage(art,0,0,560,560);
+ if(z){const k=560/PW,s=Math.max(w*k,10),x=(x0+w/2)*k-s/2,y=(y0+w/2)*k-s/2;
+  p.lineWidth=4;p.strokeStyle='#000';p.strokeRect(x,y,s,s);p.lineWidth=2;p.strokeStyle='#fff';p.strokeRect(x,y,s,s)}
+ $('viewT').textContent=(dots?'Droplets on paper':'Zoomed view')+', '+(z?ZOOM[z][1]+' across':'4 inches across');
+ $('detail').hidden=$('table').hidden=!dots;$('hint').hidden=dots;
+ if(!dots){pixelView($('main'));return}
+ const all=DPI.map((d,i)=>dragging&&i!==di?null:simulate(d,i===di?560:280)), r=all[di];
+ const g=put($('main'),560,(i,c)=>r.buf[i*3+c]);
+ if($('lines').checked){g.strokeStyle='rgba(0,0,0,.5)';g.beginPath();
+  for(let i=Math.ceil(x0*ppi);i<(x0+w)*ppi;i++){const x=(i/ppi-x0)/w*560;g.moveTo(x,0);g.lineTo(x,560)}
+  for(let j=Math.ceil(y0*ppi);j<(y0+w)*ppi;j++){const y=(j/ppi-y0)/w*560;g.moveTo(0,y);g.lineTo(560,y)}g.stroke()}
+ pixelView($('srcC'));
+ put($('seen'),r.B,(i,c)=>r.seen[i][c]);
+ const top=Math.max(1,...r.per);
+ $('mix').innerHTML=INKS.map((k,i)=>`<div><span>${k.n}</span><span><i style="width:${r.per[i]/top*100}%;background:${k.css}"></i></span><span>${r.per[i].toLocaleString('en-CA')}</span></div>`).join('');
+ if(dragging)return;
+ const max=Math.max(...all.map(q=>q.error))||1;
+ $('cmp').innerHTML=all.map((q,i)=>`<tr class="${i===di?'on':''}"><td>${DPI[i].join(' × ')}</td><td><span class="bar" style="width:${q.error/max*90}px"></span>${q.error.toFixed(1)}%</td><td>${q.count.toLocaleString('en-CA')}</td><td>${DPI[i][0]*DPI[i][1]/518400}×</td></tr>`).join('');
+}
+let t;const later=()=>{clearTimeout(t);t=setTimeout(draw,60)};
+['zoom','ppi','dpi','drop','vary','lines'].forEach(id=>$(id).addEventListener('input',later));
+// drag the box on the print, or drag the zoomed view itself
+let dragging=false,queued=false,last;
+const redraw=()=>{if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;draw()})}};
+function moveTo(x,y){const h=view().w/2;cx=Math.min(PW-h,Math.max(h,x));cy=Math.min(PW-h,Math.max(h,y));redraw()}
+for(const id of ['pic','main']){const el=$(id);
+ const at=e=>{const r=el.getBoundingClientRect();return[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]};
+ el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);dragging=true;last=at(e);
+  if(id==='pic')moveTo(last[0]*PW,last[1]*PW)});
+ el.addEventListener('pointermove',e=>{if(!dragging||!el.hasPointerCapture(e.pointerId))return;const p=at(e);
+  if(id==='pic')moveTo(p[0]*PW,p[1]*PW);
+  else{const {w,x0,y0}=view();moveTo(x0+w/2-(p[0]-last[0])*w,y0+w/2-(p[1]-last[1])*w)}
+  last=p});
+ const end=()=>{if(dragging){dragging=false;redraw()}};
+ el.addEventListener('pointerup',end);el.addEventListener('pointercancel',end);
+}
+$('file').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;const im=new Image();
+ im.onload=()=>{const s=Math.min(im.width,im.height);a.drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,N,N);grab();$('spots').parentElement.hidden=true;cx=cy=PW/2;URL.revokeObjectURL(im.src);draw()};
+ im.src=URL.createObjectURL(f)});
+scene();grab();draw();
+</script>
