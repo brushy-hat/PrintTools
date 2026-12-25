@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{margin:0}[hidden]{display:none!important}</style>
 <title>Inkjet droplet lab</title>
-<meta name="claude:search" content="Interactive simulation of how an inkjet photo printer turns image pixels into colour-coded ink droplets. Sliders change image ppi, printer dpi grid and droplet size, and each ink can be toggled. Shows halftoning by error diffusion, the magnified dots, how they look from a distance, and the tradeoff between settings.">
+<meta name="claude:search" content="Interactive simulation of how an inkjet photo printer turns image pixels into colour-coded ink droplets. Sliders change image ppi, printer dpi grid and droplet size, and each ink can be toggled. Shows halftoning by dithering, the magnified dots, how they look from a distance, and the tradeoff between settings.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
@@ -58,11 +58,12 @@ input[type=file]{width:100%;font-size:12px}
 <p>Zoom from a 4 × 4 inch print down to single droplets. Drag the box on the picture, drag the zoomed view, or choose a spot.</p>
 <div class="grid">
 <div class="col card">
-  <div><label for="zoom">Zoom <output id="zoomO"></output></label><input type="range" id="zoom" min="0" max="5" value="5"></div>
+  <div><label for="zoom">Zoom <output id="zoomO"></output></label><input type="range" id="zoom" min="0" max="200" value="200"></div>
   <div><h2>Jump to a spot</h2><div class="spots" id="spots"></div></div>
   <div><label for="ppi">Image resolution <output id="ppiO"></output></label><input type="range" id="ppi" min="0" max="5" value="4"></div>
   <div><label for="dpi">Printer grid <output id="dpiO"></output></label><input type="range" id="dpi" min="0" max="3" value="3"></div>
   <div><label for="drop">Medium dot width <output id="dropO"></output></label><input type="range" id="drop" min="14" max="60" value="26"></div>
+  <label class="check"><input type="checkbox" id="auto" checked> Match dot width to printer grid</label>
   <label class="check"><input type="checkbox" id="vary" checked> Variable dot size (3 sizes)</label>
   <label class="check"><input type="checkbox" id="lines"> Show image pixel borders</label>
   <div><h2>Inks</h2><div class="inks" id="inks"></div></div>
@@ -80,7 +81,6 @@ input[type=file]{width:100%;font-size:12px}
       <figure><canvas id="seen" width="16" height="16"></canvas><figcaption>Droplets averaged, roughly what your eye blends</figcaption></figure>
     </div>
   </div>
-  <p id="hint" class="card" hidden>At this zoom the droplets are too small to see, so you see the picture as your eye would. Move the zoom slider to 1/12 inch or closer.</p>
 </div>
 </div>
 <div class="card" id="table" style="margin-top:16px"><h2>The tradeoff in this spot</h2>
@@ -90,7 +90,7 @@ input[type=file]{width:100%;font-size:12px}
 <script>
 const $=id=>document.getElementById(id);
 const PPI=[90,150,240,300,360,720], DPI=[[720,720],[1440,720],[2880,1440],[5760,1440]];
-const ZOOM=[[4,'whole print'],[1,'1 inch'],[1/4,'1/4 inch'],[1/12,'1/12 inch'],[1/30,'1/30 inch'],[1/90,'1/90 inch']];
+const AUTO=[42,34,26,24]; // medium dot width in µm for each grid
 const PW=4, N=1440; // 4 inch print, 360 ppi master image
 const INKS=[
  {n:'Cyan',t:[0.02,0.66,0.91],css:'#00a8e8',on:true},
@@ -127,41 +127,39 @@ function image(X,Y){ // inches on the print
 let cx=641/360,cy=360/360;
 const SPOTS=[['Balloon edge',641,360],['Sunset orange',600,900],['Dusk purple',1200,370],['Sun meets sky',885,745],['Green hill',760,1090],['Grey rock',330,1270],['Cloud edge',300,242],['String',830,551]];
 SPOTS.forEach(([n,x,y])=>{const b=document.createElement('button');b.type='button';b.textContent=n;
- b.onclick=()=>{cx=x/360;cy=y/360;if(+$('zoom').value<3)$('zoom').value=5;draw()};$('spots').appendChild(b)});
-const view=()=>{const w=ZOOM[$('zoom').value][0];return{w,x0:Math.min(PW-w,Math.max(0,cx-w/2)),y0:Math.min(PW-w,Math.max(0,cy-w/2))}};
+ b.onclick=()=>{cx=x/360;cy=y/360;draw()};$('spots').appendChild(b)});
+// zoom is logarithmic, from 1/12 inch (slider 0) to 1/90 inch (slider 200)
+const view=()=>{const w=1/12*Math.pow(12/90,$('zoom').value/200);return{w,x0:Math.min(PW-w,Math.max(0,cx-w/2)),y0:Math.min(PW-w,Math.max(0,cy-w/2))}};
 const snap=(v,ppi)=>(Math.floor(v*ppi)+.5)/ppi;
 function inkAmounts(p){
  let c=1-p[0],m=1-p[1],y=1-p[2];const g=Math.min(c,m,y);
  const k=g*g*g, gy=Math.min(1,(g-k)/0.45), d=Math.max(1e-6,1-g);
  return[(c-g)/d*(1-k),(m-g)/d*(1-k),(y-g)/d*(1-k),k,gy];
 }
-let seed=1;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+// dots are anchored to the paper: a fixed blue-noise tile decides which cells fire
+const M=64, MASK=(()=>{const n=M*M,f=new Float64Array(n),on=new Uint8Array(n),out=new Float32Array(n),k=[];
+ for(let y=0;y<M;y++)for(let x=0;x<M;x++){const dx=Math.min(x,M-x),dy=Math.min(y,M-y);k.push(Math.exp(-(dx*dx+dy*dy)/4.5))}
+ for(let r=0;r<n;r++){let best=-1,low=Infinity;for(let i=0;i<n;i++){const v=f[i]+((i*7919)%n)*1e-9;if(!on[i]&&v<low){low=v;best=i}}
+  on[best]=1;out[best]=(r+.5)/n;const bx=best%M,by=best/M|0;
+  for(let y=0;y<M;y++)for(let x=0;x<M;x++)f[y*M+x]+=k[((y-by+M)%M)*M+(x-bx+M)%M]}
+ return out})();
+const hash=(i,j,s)=>{let h=Math.imul(i,374761393)^Math.imul(j,668265263)^Math.imul(s,1442695041);h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967296};
 
 function simulate(dpi,res){
- seed=7;
  const {w,x0,y0}=view(), ppi=PPI[$('ppi').value], raster=ppi>360?720:360, W=w*25400;
  const cache=new Map(), amt=(X,Y)=>{const u=Math.floor(X*raster),v=Math.floor(Y*raster),key=u*100000+v;let r=cache.get(key);
   if(!r){r=inkAmounts(image(snap((u+.5)/raster,ppi),snap((v+.5)/raster,ppi)));cache.set(key,r)}return r};
- const cw=25400/dpi[0], ch=25400/dpi[1], nx=Math.round(W/cw), ny=Math.round(W/ch);
- const base=+$('drop').value, sizes=$('vary').checked?[base*.65,base,base*1.35]:[base];
+ const cw=Math.sqrt(25400/dpi[0]*25400/dpi[1]); // square cells with the area of the printer's cell
+ const base=$('auto').checked?AUTO[DPI.indexOf(dpi)]:+$('drop').value, sizes=$('vary').checked?[base*.65,base,base*1.35]:[base];
  const levels=[0,...sizes.map(d=>Math.PI*d*d/4)], drops=[];
- const px0=Math.ceil(base/cw), py0=Math.ceil(base/ch), tx=nx+2*px0, ty=ny+2*py0; // margin so edges are not bare
- for(let ink=0;ink<5;ink++){
-  let err=new Float64Array(tx+2), next=new Float64Array(tx+2);
-  for(let q=0;q<tx+2;q++)err[q]=(rnd()-.5)*levels[1];
-  for(let j=0;j<ty;j++){
-   const dir=j%2?-1:1, y=(j-py0+.5)*ch;
-   for(let s=0;s<tx;s++){
-    const i=dir>0?s:tx-1-s, x=(i-px0+.5)*cw;
-    const v=amt(x0+x/25400,y0+y/25400)[ink];
-    const want=-Math.log(1-Math.min(v,.985))*cw*ch+err[i+1];
-    let b=0;for(let l=1;l<levels.length;l++)if(Math.abs(want-levels[l])<Math.abs(want-levels[b]))b=l;
-    const e=want-levels[b];
-    if(b)drops.push({ink,x:x+(rnd()-.5)*cw*.5,y:y+(rnd()-.5)*ch*.3,r:sizes[b-1]/2});
-    err[i+1+dir]+=e*7/16;next[i+1-dir]+=e*3/16;next[i+1]+=e*5/16;next[i+1+dir]+=e/16;
-   }
-   err=next;next=new Float64Array(tx+2);
-  }
+ const ox=x0*25400, oy=y0*25400, pad=2*base+cw;
+ const i0=Math.floor((ox-pad)/cw), i1=Math.ceil((ox+W+pad)/cw), j0=Math.floor((oy-pad)/cw), j1=Math.ceil((oy+W+pad)/cw);
+ for(let ink=0;ink<5;ink++)for(let j=j0;j<j1;j++)for(let i=i0;i<i1;i++){
+  const X=(i+.5)*cw, Y=(j+.5)*cw, v=amt(X/25400,Y/25400)[ink];
+  if(v<=0)continue;
+  const l=levels.length<4?1:v<.3?1:v<.65?2:3;
+  if(MASK[((j+ink*29)&63)*M+((i+ink*17)&63)]<-Math.log(1-Math.min(v,.985))*cw*cw/levels[l])
+   drops.push({ink,x:X-ox+(hash(i,j,ink)-.5)*Math.max(cw,10),y:Y-oy+(hash(j,i,ink+7)-.5)*Math.max(cw,10),r:sizes[l-1]/2});
  }
  const buf=new Float32Array(res*res*3).fill(1), sc=res/W, per=[0,0,0,0,0];
  for(const d of drops){const k=INKS[d.ink];
@@ -197,14 +195,13 @@ function pixelView(cv){
 function put(cv,res,get){cv.width=cv.height=res;const g=cv.getContext('2d'),im=g.createImageData(res,res);
  for(let i=0;i<res*res;i++){for(let c=0;c<3;c++)im.data[i*4+c]=get(i,c)*255;im.data[i*4+3]=255}g.putImageData(im,0,0);return g}
 function draw(){
- const z=+$('zoom').value, di=+$('dpi').value, ppi=PPI[$('ppi').value], {w,x0,y0}=view(), dots=z>=3;
- $('zoomO').textContent=ZOOM[z][1];$('ppiO').textContent=ppi+' ppi';$('dpiO').textContent=DPI[di].join(' × ');$('dropO').textContent=$('drop').value+' µm';
+ $('drop').disabled=$('auto').checked;if($('auto').checked)$('drop').value=AUTO[$('dpi').value];
+ const di=+$('dpi').value, ppi=PPI[$('ppi').value], {w,x0,y0}=view(), across='1/'+Math.round(1/w)+' inch';
+ $('zoomO').textContent=across;$('ppiO').textContent=ppi+' ppi';$('dpiO').textContent=DPI[di].join(' × ');$('dropO').textContent=$('drop').value+' µm';
  const p=$('pic').getContext('2d');p.drawImage(art,0,0,560,560);
- if(z){const k=560/PW,s=Math.max(w*k,10),x=(x0+w/2)*k-s/2,y=(y0+w/2)*k-s/2;
+ {const k=560/PW,s=Math.max(w*k,10),x=(x0+w/2)*k-s/2,y=(y0+w/2)*k-s/2;
   p.lineWidth=4;p.strokeStyle='#000';p.strokeRect(x,y,s,s);p.lineWidth=2;p.strokeStyle='#fff';p.strokeRect(x,y,s,s)}
- $('viewT').textContent=(dots?'Droplets on paper':'Zoomed view')+', '+(z?ZOOM[z][1]+' across':'4 inches across');
- $('detail').hidden=$('table').hidden=!dots;$('hint').hidden=dots;
- if(!dots){pixelView($('main'));return}
+ $('viewT').textContent='Droplets on paper, '+across+' across';
  const all=DPI.map((d,i)=>dragging&&i!==di?null:simulate(d,i===di?560:280)), r=all[di];
  const g=put($('main'),560,(i,c)=>r.buf[i*3+c]);
  if($('lines').checked){g.strokeStyle='rgba(0,0,0,.5)';g.beginPath();
@@ -218,11 +215,13 @@ function draw(){
  const max=Math.max(...all.map(q=>q.error))||1;
  $('cmp').innerHTML=all.map((q,i)=>`<tr class="${i===di?'on':''}"><td>${DPI[i].join(' × ')}</td><td><span class="bar" style="width:${q.error/max*90}px"></span>${q.error.toFixed(1)}%</td><td>${q.count.toLocaleString('en-CA')}</td><td>${DPI[i][0]*DPI[i][1]/518400}×</td></tr>`).join('');
 }
-let t;const later=()=>{clearTimeout(t);t=setTimeout(draw,60)};
-['zoom','ppi','dpi','drop','vary','lines'].forEach(id=>$(id).addEventListener('input',later));
 // drag the box on the print, or drag the zoomed view itself
 let dragging=false,queued=false,last;
 const redraw=()=>{if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;draw()})}};
+// sliders redraw as they move; the comparison table catches up on release
+['zoom','ppi','dpi','drop','auto','vary','lines'].forEach(id=>{const el=$(id);
+ el.addEventListener('input',()=>{dragging=el.type==='range';redraw()});
+ el.addEventListener('change',()=>{dragging=false;redraw()})});
 function moveTo(x,y){const h=view().w/2;cx=Math.min(PW-h,Math.max(h,x));cy=Math.min(PW-h,Math.max(h,y));redraw()}
 for(const id of ['pic','main']){const el=$(id);
  const at=e=>{const r=el.getBoundingClientRect();return[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]};
